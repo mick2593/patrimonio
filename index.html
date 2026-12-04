@@ -394,6 +394,7 @@ textarea.csv { width: 100%; min-height: 160px; font: 12px/1.4 ui-monospace, Menl
             <button class="btn small" data-act="expTodo">Exportar cartera (CSV)</button>
             <button class="btn small" data-act="respaldo">Respaldar datos</button>
             <button class="btn small" data-act="restaurar">Restaurar respaldo</button>
+            <button class="btn small" data-act="pegarAct">Pegar actualización</button>
             <input type="file" id="fileRestaurar" accept=".json,application/json" hidden>
           </div>
         </div>
@@ -1128,7 +1129,9 @@ function planActualizacion(u) {
     const keys = [nombre].concat(alias || []).map(normSym);
     return { it, c: state.cuentas.find(c => keys.some(k => normSym(c.nombre).includes(k))) };
   });
-  return { cambios, nuevas, fuera, ctas };
+  const qk = (u.ctasQuitar || []).map(normSym);
+  const ctasFuera = state.cuentas.filter(c => qk.some(k => normSym(c.nombre).includes(k)));
+  return { cambios, nuevas, fuera, ctas, ctasFuera };
 }
 function aplicarActualizacion(u, plan, quitar) {
   const f = u.f || today();
@@ -1143,12 +1146,14 @@ function aplicarActualizacion(u, plan, quitar) {
     state.posiciones.push(Object.assign({ id: uid('p'), simbolo, clase, cuenta, moneda, titulos, costo, precio, precioFecha: f }, extra || {}));
   }
   if (quitar) { const ids = new Set(plan.fuera.map(p => p.id)); state.posiciones = state.posiciones.filter(p => !ids.has(p.id)); }
+  if (quitar && plan.ctasFuera.length) { const ids = new Set(plan.ctasFuera.map(c => c.id)); state.cuentas = state.cuentas.filter(c => !ids.has(c.id)); }
   for (const { it, c } of plan.ctas) {
     const [nombre, , tipo, saldo, tasa] = it;
     if (c) Object.assign(c, { saldo, tasa, fecha: f });
     else state.cuentas.push({ id: uid('c'), nombre, tipo, saldo, tasa, fecha: f, cuentaIngreso: true });
   }
   if (u.tc) state.metas.tipoCambio = u.tc;
+  if (u.metas) Object.assign(state.metas, u.metas);
 }
 function revisarActualizacion(u) {
   const plan = planActualizacion(u);
@@ -1156,10 +1161,11 @@ function revisarActualizacion(u) {
   const html = lista(`Se actualizan (${plan.cambios.length})`, plan.cambios.map(x => x.p.simbolo))
     + lista('Se agregan', plan.nuevas.map(x => x[0]))
     + lista('Cuentas', plan.ctas.map(x => (x.c ? x.c.nombre : x.it[0] + ' (nueva)') + ' → ' + money(x.it[3])))
-    + lista('Ya no aparecen en tus capturas', plan.fuera.map(p => p.simbolo))
+    + lista('Ya no aparecen en tus capturas', plan.fuera.map(p => p.simbolo).concat(plan.ctasFuera.map(c => c.nombre + ' (cuenta; ahora tus criptos van como posiciones)')))
+    + (u.metas && u.metas.patrimonio ? `<p class="note"><b>Meta de patrimonio:</b> ${money(u.metas.patrimonio)}</p>` : '')
     + (u.nota ? `<p class="note">${esc(u.nota)}</p>` : '');
-  openSheet({ title: 'Actualizar con tus capturas', sub: `Títulos, costo promedio y precio al ${fdate(u.f)}, con tipo de cambio de ${u.tc}. Tus aportaciones, historial, plan y metas no cambian.`, html,
-    fields: plan.fuera.length ? [{ key: 'quitar', label: '¿Quitar las que ya no aparecen?', full: true, type: 'select', options: [['si', 'Sí, ya las vendí'], ['no', 'No, déjalas como están']] }] : [],
+  openSheet({ title: 'Actualizar con tus capturas', sub: `Títulos, costo promedio y precio al ${fdate(u.f)}, con tipo de cambio de ${u.tc}. Tus aportaciones, historial y plan no cambian.`, html,
+    fields: plan.fuera.length + plan.ctasFuera.length ? [{ key: 'quitar', label: '¿Quitar las que ya no aparecen?', full: true, type: 'select', options: [['si', 'Sí, ya las vendí'], ['no', 'No, déjalas como están']] }] : [],
     values: { quitar: 'si' }, saveLabel: 'Aplicar actualización',
     onSave: v => { aplicarActualizacion(u, plan, v.quitar !== 'no'); commit('Tablero actualizado.'); } });
 }
@@ -1173,6 +1179,15 @@ async function revisarEnlace() {
 }
 window.addEventListener('hashchange', () => { if (/[#&]u=/.test(location.hash)) revisarEnlace(); });
 
+function pegarAct() {
+  openSheet({ title: 'Pegar actualización', sub: 'Pega aquí el enlace completo que te mandó Claude (empieza con https://mick2593.github.io/patrimonio/#u=). Sirve cuando el enlace se abre en otro navegador y no llega a esta app.',
+    fields: [{ key: 'enlace', label: 'Enlace', full: true, placeholder: 'https://…#u=…' }], saveLabel: 'Revisar',
+    onSave: v => {
+      const m = /[#&]u=([A-Za-z0-9_-]+)/.exec(v.enlace || '');
+      if (!m) { toast('Ese texto no trae una actualización.'); return false; }
+      setTimeout(async () => { try { revisarActualizacion(await leerActualizacion(m[1])); } catch (e) { toast('No se pudo leer la actualización.'); } }, 50);
+    } });
+}
 /* ---------- Versión anterior: no aplica en esta app ---------- */
 function oldData() { return null; }
 function useOld() {}
@@ -1201,7 +1216,7 @@ document.addEventListener('click', e => {
   if (t.dataset.plan !== undefined) return editPlan(+t.dataset.plan);
   ({ metas: editMetas, cerrar: cerrarQuincena, precios, nuevaPos: newPos, nuevaCta: newCta, nuevoPlan: newPlan,
      expNuevas: () => exportar(true), expTodo: () => exportar(false), oldUse: useOld,
-     respaldo: respaldar, restaurar: () => $('fileRestaurar').click(),
+     respaldo: respaldar, restaurar: () => $('fileRestaurar').click(), pegarAct,
      oldDismiss: () => { ls.set(OLD_DONE_KEY, '1'); render(); } }[t.dataset.act] || (() => {}))();
 });
 $('hTrack').addEventListener('click', () => state && editMetas());
