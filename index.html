@@ -1103,6 +1103,76 @@ async function descifrar(k) {
   return JSON.parse(new TextDecoder().decode(pt));
 }
 
+/* ---------- Actualización por enlace (#u=…): fusiona posiciones y cuentas sin tocar lo demás ---------- */
+const normSym = t => String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+async function leerActualizacion(t) {
+  t = t.replace(/-/g, '+').replace(/_/g, '/'); t += '='.repeat((4 - t.length % 4) % 4);
+  const bytes = Uint8Array.from(atob(t), c => c.charCodeAt(0));
+  const ds = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return JSON.parse(await new Response(ds).text());
+}
+function planActualizacion(u) {
+  const usados = new Set(), cambios = [], nuevas = [];
+  const grupoCta = c => c === 'USA' ? 'USA' : 'MX';
+  for (const it of u.p) {
+    const [simbolo, clase, cuenta, , , , , alias] = it;
+    const keys = new Set([simbolo].concat(alias || []).map(normSym));
+    const libre = p => !usados.has(p.id) && keys.has(normSym(p.simbolo));
+    const mismaCta = p => clase !== 'accion' || p.clase !== 'accion' || grupoCta(p.cuenta) === grupoCta(cuenta);
+    const p = state.posiciones.find(p => libre(p) && p.clase === clase && mismaCta(p)) || state.posiciones.find(p => libre(p) && mismaCta(p));
+    if (p) { usados.add(p.id); cambios.push({ p, it }); } else nuevas.push(it);
+  }
+  const fuera = state.posiciones.filter(p => !usados.has(p.id) && (u.clases || []).includes(p.clase));
+  const ctas = (u.c || []).map(it => {
+    const [nombre, alias] = it;
+    const keys = [nombre].concat(alias || []).map(normSym);
+    return { it, c: state.cuentas.find(c => keys.some(k => normSym(c.nombre).includes(k))) };
+  });
+  return { cambios, nuevas, fuera, ctas };
+}
+function aplicarActualizacion(u, plan, quitar) {
+  const f = u.f || today();
+  for (const { p, it } of plan.cambios) {
+    const [, clase, cuenta, moneda, titulos, costo, precio] = it;
+    p.titulos = titulos; p.precio = precio; p.moneda = moneda; p.precioFecha = f;
+    if (clase === 'accion') p.cuenta = cuenta;
+    if (clase !== 'cripto' || !num(p.costo) || costo !== precio) p.costo = costo;
+  }
+  for (const it of plan.nuevas) {
+    const [simbolo, clase, cuenta, moneda, titulos, costo, precio, , extra] = it;
+    state.posiciones.push(Object.assign({ id: uid('p'), simbolo, clase, cuenta, moneda, titulos, costo, precio, precioFecha: f }, extra || {}));
+  }
+  if (quitar) { const ids = new Set(plan.fuera.map(p => p.id)); state.posiciones = state.posiciones.filter(p => !ids.has(p.id)); }
+  for (const { it, c } of plan.ctas) {
+    const [nombre, , tipo, saldo, tasa] = it;
+    if (c) Object.assign(c, { saldo, tasa, fecha: f });
+    else state.cuentas.push({ id: uid('c'), nombre, tipo, saldo, tasa, fecha: f, cuentaIngreso: true });
+  }
+  if (u.tc) state.metas.tipoCambio = u.tc;
+}
+function revisarActualizacion(u) {
+  const plan = planActualizacion(u);
+  const lista = (t, xs) => xs.length ? `<p class="note"><b>${esc(t)}:</b> ${xs.map(esc).join(', ')}</p>` : '';
+  const html = lista(`Se actualizan (${plan.cambios.length})`, plan.cambios.map(x => x.p.simbolo))
+    + lista('Se agregan', plan.nuevas.map(x => x[0]))
+    + lista('Cuentas', plan.ctas.map(x => (x.c ? x.c.nombre : x.it[0] + ' (nueva)') + ' → ' + money(x.it[3])))
+    + lista('Ya no aparecen en tus capturas', plan.fuera.map(p => p.simbolo))
+    + (u.nota ? `<p class="note">${esc(u.nota)}</p>` : '');
+  openSheet({ title: 'Actualizar con tus capturas', sub: `Títulos, costo promedio y precio al ${fdate(u.f)}, con tipo de cambio de ${u.tc}. Tus aportaciones, historial, plan y metas no cambian.`, html,
+    fields: plan.fuera.length ? [{ key: 'quitar', label: '¿Quitar las que ya no aparecen?', full: true, type: 'select', options: [['si', 'Sí, ya las vendí'], ['no', 'No, déjalas como están']] }] : [],
+    values: { quitar: 'si' }, saveLabel: 'Aplicar actualización',
+    onSave: v => { aplicarActualizacion(u, plan, v.quitar !== 'no'); commit('Tablero actualizado.'); } });
+}
+
+async function revisarEnlace() {
+  const mu = /[#&]u=([A-Za-z0-9_-]+)/.exec(location.hash);
+  if (!mu) return;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+  try { const u = await leerActualizacion(mu[1]); if (!state) show(emptyState()); route(); revisarActualizacion(u); }
+  catch (e) { toast('No se pudo leer el enlace de actualización.'); }
+}
+window.addEventListener('hashchange', () => { if (/[#&]u=/.test(location.hash)) revisarEnlace(); });
+
 /* ---------- Versión anterior: no aplica en esta app ---------- */
 function oldData() { return null; }
 function useOld() {}
@@ -1175,6 +1245,7 @@ if (cached) { try { show(JSON.parse(cached)); setStatus('loading', 'Copia de est
       } else toast('Este celular ya tiene tus datos; el enlace no los reemplazó.');
     }
     if (!state) { if (DATOS_INICIALES) { show(DATOS_INICIALES); cache(); } else showEmpty(); }
+    await revisarEnlace();
     setStatus(storageOK ? 'ok' : 'error', storageOK ? 'Guardado en este celular' : 'No se está guardando');
     return;
   }
