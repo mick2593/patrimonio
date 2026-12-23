@@ -415,6 +415,7 @@ textarea.csv { width: 100%; min-height: 160px; font: 12px/1.4 ui-monospace, Menl
             <button class="btn small" data-act="expTodo">Exportar cartera (CSV)</button>
             <button class="btn small" data-act="respaldo">Respaldar datos</button>
             <button class="btn small" data-act="restaurar">Restaurar respaldo</button>
+            <button class="btn small primary" data-act="buscarAct">Buscar actualización</button>
             <button class="btn small" data-act="pegarAct">Pegar actualización</button>
             <input type="file" id="fileRestaurar" accept=".json,application/json" hidden>
           </div>
@@ -1222,7 +1223,7 @@ function revisarActualizacion(u) {
   openSheet({ title: 'Actualizar con tus capturas', sub: `Títulos, costo promedio y precio al ${fdate(u.f)}, con tipo de cambio de ${u.tc}. Tus aportaciones, historial y plan no cambian.`, html,
     fields: plan.fuera.length + plan.ctasFuera.length ? [{ key: 'quitar', label: '¿Quitar las que ya no aparecen?', full: true, type: 'select', options: [['si', 'Sí, ya las vendí'], ['no', 'No, déjalas como están']] }] : [],
     values: { quitar: 'si' }, saveLabel: 'Aplicar actualización',
-    onSave: v => { aplicarActualizacion(u, plan, v.quitar !== 'no'); commit('Tablero actualizado.'); } });
+    onSave: v => { aplicarActualizacion(u, plan, v.quitar !== 'no'); if (u._id) ls.set(ACT_KEY, u._id); commit('Tablero actualizado.'); } });
 }
 
 async function revisarEnlace() {
@@ -1241,6 +1242,46 @@ function pegarAct() {
       const m = /[#&]u=([A-Za-z0-9_-]+)/.exec(v.enlace || '');
       if (!m) { toast('Ese texto no trae una actualización.'); return false; }
       setTimeout(async () => { try { revisarActualizacion(await leerActualizacion(m[1])); } catch (e) { toast('No se pudo leer la actualización.'); } }, 50);
+    } });
+}
+
+/* ---------- Actualización con código: la app baja act.txt (cifrado) y lo abre con el código guardado en este celular ---------- */
+const COD_KEY = 'tp:celular:codigoAct', ACT_KEY = 'tp:celular:actAplicada';
+const normCod = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+async function bajarActualizacion(codigo) {
+  const b64 = t => { t = t.replace(/-/g, '+').replace(/_/g, '/'); t += '='.repeat((4 - t.length % 4) % 4); return Uint8Array.from(atob(t), c => c.charCodeAt(0)); };
+  const r = await fetch('act.txt', { cache: 'no-store' });
+  if (!r.ok) throw new Error('red');
+  const a = await r.json();
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(normCod(codigo)), 'PBKDF2', false, ['deriveKey']);
+  const llave = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(a.salt), iterations: a.it || 310000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const raw = b64(a.data);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, llave, raw.slice(12));
+  const u = JSON.parse(new TextDecoder().decode(pt));
+  u._id = a.id;
+  return u;
+}
+async function buscarAct(manual) {
+  const codigo = ls.get(COD_KEY);
+  if (!codigo) { if (manual) pedirCodigo(); return; }
+  if (manual) toast('Buscando actualización…');
+  try {
+    const u = await bajarActualizacion(codigo);
+    if (!manual && ls.get(ACT_KEY) === u._id) return;
+    if (!state) show(emptyState());
+    revisarActualizacion(u);
+  } catch (e) {
+    if (e && e.name === 'OperationError') { if (manual) { ls.set(COD_KEY, ''); toast('El código no coincide. Escríbelo de nuevo.'); setTimeout(pedirCodigo, 900); } }
+    else if (manual) toast('No se pudo descargar la actualización. Revisa tu conexión.');
+  }
+}
+function pedirCodigo() {
+  openSheet({ title: 'Código de actualización', sub: 'Escribe el código de 12 letras y números que te dio Claude. Se guarda solo en este celular y, desde entonces, la app revisa sola si hay una actualización cada vez que la abres.',
+    fields: [{ key: 'codigo', label: 'Código', full: true, placeholder: 'XXXX-XXXX-XXXX' }], saveLabel: 'Buscar',
+    onSave: v => {
+      if (normCod(v.codigo).length !== 12) { toast('El código tiene 12 letras y números.'); return false; }
+      ls.set(COD_KEY, normCod(v.codigo));
+      setTimeout(() => buscarAct(true), 50);
     } });
 }
 /* ---------- Versión anterior: no aplica en esta app ---------- */
@@ -1271,7 +1312,7 @@ document.addEventListener('click', e => {
   if (t.dataset.plan !== undefined) return editPlan(+t.dataset.plan);
   ({ metas: editMetas, cerrar: cerrarQuincena, precios, nuevaPos: newPos, nuevaCta: newCta, nuevoPlan: newPlan,
      expNuevas: () => exportar(true), expTodo: () => exportar(false), oldUse: useOld,
-     respaldo: respaldar, restaurar: () => $('fileRestaurar').click(), pegarAct,
+     respaldo: respaldar, restaurar: () => $('fileRestaurar').click(), pegarAct, buscarAct: () => buscarAct(true),
      oldDismiss: () => { ls.set(OLD_DONE_KEY, '1'); render(); } }[t.dataset.act] || (() => {}))();
 });
 $('hTrack').addEventListener('click', () => state && editMetas());
@@ -1316,6 +1357,7 @@ if (cached) { try { show(JSON.parse(cached)); setStatus('loading', 'Copia de est
     }
     if (!state) { if (DATOS_INICIALES) { show(DATOS_INICIALES); cache(); } else showEmpty(); }
     await revisarEnlace();
+    if (state) setTimeout(() => { if ($('scrim').hidden) buscarAct(false); }, 300);
     setStatus(storageOK ? 'ok' : 'error', storageOK ? 'Guardado en este celular' : 'No se está guardando');
     return;
   }
