@@ -229,6 +229,12 @@ textarea.csv { width: 100%; min-height: 160px; font: 12px/1.4 ui-monospace, Menl
 .toast[hidden] { display: none !important; }
 @media (min-width: 820px) { .toast { bottom: 28px; } }
 
+.months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; margin: 12px 0 2px; align-items: end; }
+.months .m { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10.5px; color: var(--muted); min-width: 0; }
+.months .m i { display: block; width: 100%; max-width: 22px; border-radius: 3px 3px 0 0; background: var(--surface-2); }
+.months .m.ok i { background: var(--accent); }
+.months .m.low i { background: var(--gold); }
+.months .m.now span { color: var(--ink); font-weight: 700; }
 .note { font-size: 12.5px; color: var(--muted); margin: 10px 0 0; }
 .loading { padding: 40px 0; color: var(--muted); text-align: center; }
 @media (prefers-reduced-motion: no-preference) { .track > span, .meter > span { transition: width .4s ease; } }
@@ -263,6 +269,21 @@ textarea.csv { width: 100%; min-height: 160px; font: 12px/1.4 ui-monospace, Menl
         <button class="track" id="hTrack" style="display:block;width:100%;border:0;padding:0" aria-label="Editar metas"><span id="hBar"></span></button>
         <div class="ticks" id="hTicks"></div>
         <div class="next" id="hNext"></div>
+      </div>
+
+      <div class="panel span-2" id="anualPanel">
+        <div class="head-row">
+          <div>
+            <div class="label" id="aLabel">Meta anual de inversión y ahorro</div>
+            <div class="mid" id="aTotal">—</div>
+          </div>
+          <button class="btn small" data-act="metas">Meta</button>
+        </div>
+        <div class="meter"><span id="aBar" style="width:0;background:var(--accent)"></span></div>
+        <div class="calc" id="aCalc"></div>
+        <div class="months" id="aMonths"></div>
+        <div class="rows" id="aRows" style="margin-top:10px"></div>
+        <p class="note">Suma lo que registras en Movimientos: compras (acciones, ETF, FIBRAs, cripto) y depósitos a tus cuentas. Los retiros restan. Las actualizaciones por enlace no cuentan, porque no son dinero nuevo. Se reinicia cada 1 de enero.</p>
       </div>
 
       <div class="panel">
@@ -464,7 +485,7 @@ const ls = {
 function emptyState() {
   return {
     version: 1,
-    metas: { patrimonio: 1000000, ingreso: 10000, escalon: 250000, coberturaSofipo: 220000, diasPrecio: 15, tipoCambio: 18 },
+    metas: { patrimonio: 1000000, metaAnual: 200000, ingreso: 10000, escalon: 250000, coberturaSofipo: 220000, diasPrecio: 15, tipoCambio: 18 },
     posiciones: [], cuentas: [], aportaciones: [], historial: [], plan: [],
     actualizado: null,
   };
@@ -604,6 +625,8 @@ function renderInicio(r) {
     ? `<b class="pos">Meta de ${money0(goal)} alcanzada.</b>`
     : `${pct(p)} de la meta de <b>${money0(goal)}</b>. Siguiente escalón: <b>${money0(next)}</b>, faltan <b>${money0(next - r.total)}</b>.`;
 
+  renderAnual();
+
   // Ingreso pasivo
   $('ipTotal').textContent = money0(r.ipTotal) + ' / mes';
   const ipGoal = Math.max(1, num(m.ingreso));
@@ -642,6 +665,37 @@ function renderInicio(r) {
   }
 
   renderAlerts(r);
+}
+
+function renderAnual() {
+  const meta = Math.max(1, num(state.metas.metaAnual) || 200000);
+  const hoy = new Date(), y = hoy.getFullYear(), m0 = hoy.getMonth();
+  const delAnio = state.aportaciones.filter(a => String(a.fecha || '').slice(0, 4) === String(y));
+  const porMes = Array(12).fill(0);
+  delAnio.forEach(a => { const mm = Number(String(a.fecha).slice(5, 7)) - 1; if (mm >= 0 && mm < 12) porMes[mm] += num(a.monto); });
+  const total = porMes.reduce((a, b) => a + b, 0);
+  const falta = Math.max(0, meta - total);
+  const mesesRest = 12 - m0;
+  const porMesNec = falta / mesesRest;
+  const esperado = meta * (m0 + 1) / 12;
+  const mensualMeta = meta / 12;
+  $('aLabel').textContent = `Meta anual de inversión y ahorro · ${y}`;
+  $('aTotal').innerHTML = `${money0(total)} <span class="muted" style="font-size:16px">de ${money0(meta)}</span>`;
+  $('aBar').style.width = Math.min(100, total / meta * 100) + '%';
+  $('aCalc').innerHTML = total >= meta
+    ? `<b class="pos">Meta del año cumplida.</b> Llevas ${money0(total - meta)} arriba de tu meta.`
+    : `Te faltan <b>${money0(falta)}</b> (${pct(total / meta * 100)} cumplido). ${mesesRest === 1 ? 'Queda 1 mes, este' : `Quedan ${mesesRest} meses contando este`}: necesitas <b>${money0(porMesNec)} al mes</b>.`;
+  const ini = ['E', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  const tope = Math.max(mensualMeta, ...porMes) || 1;
+  $('aMonths').innerHTML = porMes.map((v, i) => `<div class="m ${i === m0 ? 'now' : ''} ${v >= mensualMeta ? 'ok' : v > 0 ? 'low' : ''}" title="${esc(mesLabel(y + '-' + String(i + 1).padStart(2, '0')))}: ${money0(v)}"><i style="height:${Math.max(3, Math.round(v / tope * 48))}px"></i><span>${ini[i]}</span></div>`).join('');
+  const dif = total - esperado;
+  const cats = {};
+  delAnio.forEach(a => { const k = a.categoria || 'Otro'; cats[k] = (cats[k] || 0) + num(a.monto); });
+  const catRows = Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="row"><span class="k">${esc(k)}</span><span class="v">${money0(v)}</span></div>`).join('');
+  $('aRows').innerHTML = `<div class="row"><span class="k">Este mes (${esc(mesLabel(y + '-' + String(m0 + 1).padStart(2, '0')))})</span><span class="v">${money0(porMes[m0])} <span class="pct">de ${money0(mensualMeta)}</span></span></div>`
+    + `<div class="row"><span class="k">Ritmo a hoy (${m0 + 1} de 12 meses)</span><span class="v"><span class="${dif >= 0 ? 'pos' : 'neg'}">${dif >= 0 ? 'Adelantado ' : 'Atrasado '}${money0(Math.abs(dif))}</span></span></div>`
+    + `<div class="row"><span class="k">Promedio por mes en ${y}</span><span class="v">${money0(total / (m0 + 1))}</span></div>`
+    + (catRows ? `<div class="row total"><span class="k">Por tipo</span><span class="v"></span></div>` + catRows : '');
 }
 
 function spark(vals, labels) {
@@ -986,7 +1040,7 @@ function prefillCompra(x, p) {
 function editMetas() {
   openSheet({ title: 'Metas', fields: [
     { key: 'patrimonio', label: 'Meta de patrimonio', type: 'number' }, { key: 'escalon', label: 'Escalones de', type: 'number' },
-    { key: 'ingreso', label: 'Meta de ingreso pasivo al mes', type: 'number' }, { key: 'diasPrecio', label: 'Avisar si un precio tiene más de (días)', type: 'number' },
+    { key: 'metaAnual', label: 'Meta de inversión y ahorro al año', type: 'number' }, { key: 'ingreso', label: 'Meta de ingreso pasivo al mes', type: 'number' }, { key: 'diasPrecio', label: 'Avisar si un precio tiene más de (días)', type: 'number' },
     { key: 'tipoCambio', label: 'Tipo de cambio USD/MXN', type: 'number', help: 'Convierte a pesos las posiciones en dólares.' },
     { key: 'coberturaSofipo', label: 'Cobertura PROSOFIPO aprox.', type: 'number', full: true, help: 'Equivale a 25,000 UDIS por persona y por SOFIPO; ajústala cuando cambie el valor de la UDI.' },
   ], values: state.metas, onSave: v => { Object.assign(state.metas, v); commit('Metas actualizadas.'); } });
@@ -1163,6 +1217,7 @@ function revisarActualizacion(u) {
     + lista('Cuentas', plan.ctas.map(x => (x.c ? x.c.nombre : x.it[0] + ' (nueva)') + ' → ' + money(x.it[3])))
     + lista('Ya no aparecen en tus capturas', plan.fuera.map(p => p.simbolo).concat(plan.ctasFuera.map(c => c.nombre + ' (cuenta; ahora tus criptos van como posiciones)')))
     + (u.metas && u.metas.patrimonio ? `<p class="note"><b>Meta de patrimonio:</b> ${money(u.metas.patrimonio)}</p>` : '')
+    + (u.metas && u.metas.metaAnual ? `<p class="note"><b>Meta anual de inversión y ahorro:</b> ${money(u.metas.metaAnual)}</p>` : '')
     + (u.nota ? `<p class="note">${esc(u.nota)}</p>` : '');
   openSheet({ title: 'Actualizar con tus capturas', sub: `Títulos, costo promedio y precio al ${fdate(u.f)}, con tipo de cambio de ${u.tc}. Tus aportaciones, historial y plan no cambian.`, html,
     fields: plan.fuera.length + plan.ctasFuera.length ? [{ key: 'quitar', label: '¿Quitar las que ya no aparecen?', full: true, type: 'select', options: [['si', 'Sí, ya las vendí'], ['no', 'No, déjalas como están']] }] : [],
